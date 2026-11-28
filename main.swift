@@ -374,14 +374,14 @@ enum MenuBarPillRenderer {
 
         let pillHeight: CGFloat = 18.0
         let pillWidth: CGFloat = ceil(contentWidth + horizontalPadding * 2)
-        let canvasSize = NSSize(width: pillWidth, height: 22.0)
+        let canvasSize = NSSize(width: pillWidth, height: pillHeight)
 
         let image = NSImage(size: canvasSize, flipped: false) { rect in
             let pillRect = NSRect(
                 x: 0.5,
-                y: (rect.height - pillHeight) / 2.0 + 0.5,
+                y: 0.5,
                 width: rect.width - 1.0,
-                height: pillHeight - 1.0
+                height: rect.height - 1.0
             )
             let pillPath = NSBezierPath(
                 roundedRect: pillRect,
@@ -470,15 +470,17 @@ struct HerdrPopoverView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 10)
 
-            Divider()
-                .opacity(0.45)
+            Rectangle()
+                .fill(Color.white.opacity(0.10))
+                .frame(height: 1)
 
             contentView
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
 
-            Divider()
-                .opacity(0.45)
+            Rectangle()
+                .fill(Color.white.opacity(0.10))
+                .frame(height: 1)
 
             footerView
                 .padding(.horizontal, 10)
@@ -486,6 +488,8 @@ struct HerdrPopoverView: View {
         }
         .frame(width: 326)
         .fixedSize(horizontal: false, vertical: true)
+        .background(Color(red: 0.11, green: 0.12, blue: 0.14).opacity(0.88))
+        .preferredColorScheme(.dark)
     }
 
     private var headerView: some View {
@@ -595,16 +599,16 @@ struct AgentCardView: View {
 
     private var cardFill: Color {
         if isBlocked {
-            return Color.orange.opacity(isHoveringCard ? 0.17 : 0.11)
+            return Color.orange.opacity(isHoveringCard ? 0.22 : 0.14)
         }
-        return Color.primary.opacity(isHoveringCard ? 0.095 : 0.055)
+        return Color.white.opacity(isHoveringCard ? 0.10 : 0.055)
     }
 
     private var cardBorder: Color {
         if isBlocked {
-            return Color.orange.opacity(isHoveringCard ? 0.72 : 0.52)
+            return Color.orange.opacity(isHoveringCard ? 0.80 : 0.58)
         }
-        return Color.primary.opacity(isHoveringCard ? 0.22 : 0.11)
+        return Color.white.opacity(isHoveringCard ? 0.24 : 0.12)
     }
 
     var body: some View {
@@ -930,6 +934,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover = NSPopover()
         popover.behavior = .transient
         popover.animates = true
+        popover.appearance = NSAppearance(named: .darkAqua)
         popover.delegate = self
         popover.contentViewController = hostingController
 
