@@ -2,6 +2,10 @@
 
 A lightweight, native macOS menu bar app for **[Herdr.app](https://herdr.dev)** (`herdr-app` / `herdr-core`).
 
+<p align="center">
+  <img src="assets/screenshot.jpg" alt="HerdrBar menu bar popover" width="440" />
+</p>
+
 > **Note:** This app is built for the desktop **Herdr.app** (`herdr-app` CLI + `herdr-core` / `hc`), not for the older terminal multiplexer `/opt/homebrew/bin/herdr` (v0.8–0.9.x).
 
 ## What it does
