@@ -6,13 +6,13 @@ A lightweight, native macOS menu bar app for **[Herdr.app](https://herdr.dev)** 
 
 ## What it does
 
-- **Compact status counters in the menu bar** for coding agents only (plain shells like `zsh` are ignored):
-  - `⚠` (orange) — `blocked` (waiting for input)
-  - `✓` (blue) — `done` (finished, unread)
-  - `▶` (green) — `working`
-  - `○` (gray) — `idle` (shown only when no other state is active; `○ —` when Herdr is not running)
-- **Clickable dropdown menu:** lists active agents and sub-agents sorted by priority (`blocked` → `done` → `working` → `idle`). Clicking an agent runs `herdr-app do agent.focus` and brings `Herdr.app` to the front.
-- **Zero external dependencies:** single Swift/AppKit file (`main.swift`), polls `herdr-app ls` every 2 seconds, no network calls, no Dock icon (`LSUIElement = true`).
+- **Compact status pill in the menu bar** for coding agents only (plain shells like `zsh` are ignored), showing a terminal icon and colored status dots with live counters:
+  - Orange — `blocked` (waiting for input)
+  - Green — `working`
+  - Blue — `done` (finished, unread)
+  - Gray — `idle` (shown only when no other state is active; `—` when Herdr is not running)
+- **Clean Cards popover:** lists active agents as native macOS cards sorted by priority (`blocked` → `done` → `working` → `idle`), with nested sub-agents inside their parent card. Clicking any agent or sub-agent runs `herdr-app do agent.focus` and brings `Herdr.app` to the front. Supports `⌘O` (Open Herdr), `⌘R` (Refresh), `⌘Q` (Quit), and `Esc`.
+- **Zero external dependencies:** single Swift/AppKit+SwiftUI file (`main.swift`), polls `herdr-app ls` every 2 seconds, no network calls, no Dock icon (`LSUIElement = true`).
 
 ## Requirements
 
