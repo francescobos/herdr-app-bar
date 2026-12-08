@@ -316,17 +316,21 @@ enum MenuBarPillRenderer {
 
     static func render(
         store: HerdrStore,
-        isHighlighted: Bool,
-        appearance: NSAppearance
+        isHighlighted: Bool
     ) -> NSImage {
-        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-        let labelColor = isDark
-            ? NSColor.white.withAlphaComponent(0.92)
-            : NSColor.black.withAlphaComponent(0.85)
-        let mutedColor = isDark
-            ? NSColor.white.withAlphaComponent(0.50)
-            : NSColor.black.withAlphaComponent(0.45)
+        // Dynamic colors: resolved against the appearance active at draw time,
+        // so each menu bar replica (light or dark) draws with its own colors.
+        let labelColor = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor.white.withAlphaComponent(0.92)
+                : NSColor.black.withAlphaComponent(0.85)
+        }
+        let mutedColor = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor.white.withAlphaComponent(0.50)
+                : NSColor.black.withAlphaComponent(0.45)
+        }
 
         var segments: [Segment] = []
         if store.isOffline {
@@ -377,6 +381,7 @@ enum MenuBarPillRenderer {
         let canvasSize = NSSize(width: pillWidth, height: pillHeight)
 
         let image = NSImage(size: canvasSize, flipped: false) { rect in
+            let isDark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             let pillRect = NSRect(
                 x: 0.5,
                 y: 0.5,
@@ -894,7 +899,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var timer: Timer?
     private var isFetching = false
     private var keyMonitor: Any?
-    private var appearanceObservation: NSKeyValueObservation?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -903,11 +907,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.action = #selector(togglePopover(_:))
             button.target = self
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            appearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async {
-                    self?.updateBarButton()
-                }
-            }
         }
 
         let contentView = HerdrPopoverView(
@@ -1047,8 +1046,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         let image = MenuBarPillRenderer.render(
             store: store,
-            isHighlighted: popover?.isShown ?? false,
-            appearance: button.effectiveAppearance
+            isHighlighted: popover?.isShown ?? false
         )
         button.title = ""
         button.image = image
