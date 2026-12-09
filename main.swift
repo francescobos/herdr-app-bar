@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SQLite3
 import SwiftUI
 
 // MARK: - Data Models (herdr-app ls JSON)
@@ -463,6 +464,7 @@ enum MenuBarPillRenderer {
 
 struct HerdrPopoverView: View {
     @ObservedObject var store: HerdrStore
+    @ObservedObject var flow: FlowLoopController
     let onSelectTerminal: (String) -> Void
     let onRefresh: () -> Void
     let onOpenHerdr: () -> Void
@@ -479,7 +481,13 @@ struct HerdrPopoverView: View {
                 .fill(Color.white.opacity(0.10))
                 .frame(height: 1)
 
-            contentView
+            VStack(spacing: 8) {
+                if flow.isPlaying && flow.showInfo {
+                    FlowInfoDrawer(flow: flow)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                contentView
+            }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
 
@@ -504,6 +512,8 @@ struct HerdrPopoverView: View {
                 .foregroundStyle(.primary)
 
             Spacer()
+
+            FlowLoopHeaderControls(flow: flow)
 
             headerBadge
 
@@ -887,6 +897,355 @@ struct EmptyStateCard: View {
     }
 }
 
+// MARK: - FlowLoop (background music player integration)
+
+struct FlowTrackInfo: Equatable {
+    let id: Int
+    var title: String
+    var artist: String?
+    var duration: String?
+    var moods: String?
+    var energy: String?
+    var playCount: Int?
+}
+
+/// Runs `flowloop.py play` as a child process when flowloop.py is on the user's shell PATH.
+final class FlowLoopController: ObservableObject {
+    @Published private(set) var isAvailable = false
+    @Published private(set) var isPlaying = false
+    @Published private(set) var track: FlowTrackInfo?
+    @Published var showInfo = false
+    @Published var isPopoverShown = false
+
+    private var binPath: String?
+    private var shellPath: String?
+    private var process: Process?
+    private var lineBuffer = ""
+
+    init() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let detected = FlowLoopController.detect()
+            DispatchQueue.main.async {
+                self?.binPath = detected.bin
+                self?.shellPath = detected.path
+                self?.isAvailable = detected.bin != nil
+            }
+        }
+    }
+
+    /// GUI apps do not inherit the shell PATH: ask an interactive login zsh
+    /// (flowloop is usually added to PATH in ~/.zshrc). `FLOWLOOP_BIN` overrides.
+    private static func detect() -> (bin: String?, path: String?) {
+        let env = ProcessInfo.processInfo.environment
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        task.arguments = ["-lic", "print -r -- \"__FLPATH__$PATH\"; print -r -- \"__FLBIN__$(command -v flowloop.py)\""]
+        task.standardInput = FileHandle.nullDevice
+        let out = Pipe()
+        task.standardOutput = out
+        task.standardError = FileHandle.nullDevice
+        var shellPath: String?
+        var shellBin: String?
+        do {
+            try task.run()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            let text = String(decoding: data, as: UTF8.self)
+            for line in text.split(separator: "\n") {
+                if line.hasPrefix("__FLPATH__") { shellPath = String(line.dropFirst(10)) }
+                if line.hasPrefix("__FLBIN__") {
+                    let value = String(line.dropFirst(9)).trimmingCharacters(in: .whitespaces)
+                    if value.hasPrefix("/") { shellBin = value }
+                }
+            }
+        } catch {}
+
+        var bin = shellBin
+        if let override = env["FLOWLOOP_BIN"], !override.isEmpty { bin = override }
+        if let b = bin, !FileManager.default.isExecutableFile(atPath: b) { bin = nil }
+        return (bin, shellPath)
+    }
+
+    func start() {
+        guard !isPlaying, let bin = binPath else { return }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: bin)
+        task.arguments = ["play"]
+        var env = ProcessInfo.processInfo.environment
+        if let shellPath { env["PATH"] = shellPath }
+        env["PYTHONUNBUFFERED"] = "1"
+        task.environment = env
+        task.currentDirectoryURL = URL(fileURLWithPath: bin).resolvingSymlinksInPath().deletingLastPathComponent()
+        task.standardInput = FileHandle.nullDevice
+        let out = Pipe()
+        task.standardOutput = out
+        task.standardError = FileHandle.nullDevice
+
+        out.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                return
+            }
+            let chunk = String(decoding: data, as: UTF8.self)
+            DispatchQueue.main.async { self?.consume(chunk) }
+        }
+        task.terminationHandler = { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.process = nil
+                self.isPlaying = false
+                self.track = nil
+                self.showInfo = false
+                self.lineBuffer = ""
+            }
+        }
+
+        do {
+            try task.run()
+            process = task
+            isPlaying = true
+        } catch {
+            process = nil
+            isPlaying = false
+        }
+    }
+
+    /// Stops like Ctrl+C: SIGINT to the player child (mpv) so flowloop records the
+    /// listening stats, then flowloop exits on EOF (stdin is /dev/null).
+    func stop() {
+        guard let task = process, task.isRunning else { return }
+        let pid = task.processIdentifier
+        let pkill = Process()
+        pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        pkill.arguments = ["-INT", "-P", String(pid)]
+        try? pkill.run()
+        pkill.waitUntilExit()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            if task.isRunning { kill(pid, SIGINT) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            if task.isRunning { task.terminate() }
+        }
+    }
+
+    /// Synchronous stop used when HerdrBar quits.
+    func stopForQuit() {
+        guard let task = process, task.isRunning else { return }
+        stop()
+        let deadline = Date().addingTimeInterval(2)
+        while task.isRunning && Date() < deadline { usleep(50_000) }
+        if task.isRunning { task.terminate() }
+    }
+
+    private func consume(_ chunk: String) {
+        lineBuffer += chunk
+        while let range = lineBuffer.range(of: "\n") {
+            let line = String(lineBuffer[..<range.lowerBound])
+            lineBuffer.removeSubrange(..<range.upperBound)
+            handle(line: line)
+        }
+        if lineBuffer.count > 4096 {
+            lineBuffer.removeFirst(lineBuffer.count - 1024)
+        }
+    }
+
+    private func handle(line: String) {
+        // "▶ [12] Title"
+        guard let marker = line.range(of: "▶ [") else { return }
+        let rest = line[marker.upperBound...]
+        guard let close = rest.firstIndex(of: "]"), let id = Int(rest[..<close]) else { return }
+        let title = rest[rest.index(after: close)...].trimmingCharacters(in: .whitespaces)
+        var info = FlowTrackInfo(id: id, title: title)
+        if let row = lookup(id: id) { info = row }
+        track = info
+    }
+
+    private func lookup(id: Int) -> FlowTrackInfo? {
+        guard let bin = binPath else { return nil }
+        let dbPath = URL(fileURLWithPath: bin).resolvingSymlinksInPath()
+            .deletingLastPathComponent().appendingPathComponent("catalog.db").path
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            sqlite3_close(db)
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        var stmt: OpaquePointer?
+        let sql = "SELECT title, artist, duration_formatted, moods, energy_level, play_count FROM tracks WHERE id = ?"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, Int32(id))
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        func text(_ i: Int32) -> String? {
+            guard let c = sqlite3_column_text(stmt, i) else { return nil }
+            let s = String(cString: c)
+            return s.isEmpty ? nil : s
+        }
+        return FlowTrackInfo(
+            id: id,
+            title: text(0) ?? "Track \(id)",
+            artist: text(1),
+            duration: text(2),
+            moods: text(3),
+            energy: text(4),
+            playCount: Int(sqlite3_column_int(stmt, 5))
+        )
+    }
+}
+
+struct FlowPillButton: View {
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: "music.note")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text("Flow")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(isHovering ? Color.primary : Color.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule()
+                    .fill(Color.primary.opacity(isHovering ? 0.14 : 0.06))
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
+            )
+        }
+        .buttonStyle(.plain)
+        .help("Start FlowLoop")
+        .onHover { isHovering = $0 }
+    }
+}
+
+struct FlowSquareButton: View {
+    let symbol: String
+    var symbolSize: CGFloat = 12
+    var active = false
+    let help: String
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: symbolSize, weight: .medium))
+                .foregroundStyle(active ? Color.teal : Color.primary.opacity(0.85))
+                .frame(width: 26, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(active ? Color.teal.opacity(0.16) : Color.primary.opacity(isHovering ? 0.14 : 0.08))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(active ? Color.teal.opacity(0.35) : Color.primary.opacity(0.14), lineWidth: 0.75)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .onHover { isHovering = $0 }
+    }
+}
+
+struct FlowWaveformIcon: View {
+    let isAnimating: Bool
+
+    var body: some View {
+        if isAnimating {
+            TimelineView(.periodic(from: .now, by: 0.45)) { context in
+                let step = Int(context.date.timeIntervalSinceReferenceDate / 0.45) % 3
+                let level: Double = step == 0 ? 0.35 : (step == 1 ? 0.70 : 1.0)
+                Image(systemName: "waveform", variableValue: level)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.teal)
+            }
+        } else {
+            Image(systemName: "waveform")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.teal)
+        }
+    }
+}
+
+struct FlowLoopHeaderControls: View {
+    @ObservedObject var flow: FlowLoopController
+
+    var body: some View {
+        if flow.isAvailable {
+            if flow.isPlaying {
+                HStack(spacing: 4) {
+                    FlowWaveformIcon(isAnimating: flow.isPopoverShown)
+                        .padding(.trailing, 2)
+                        .help(flow.track?.title ?? "FlowLoop")
+                    FlowSquareButton(symbol: "stop.fill", symbolSize: 10.5, help: "Stop FlowLoop") {
+                        flow.stop()
+                    }
+                    FlowSquareButton(symbol: "info.circle", active: flow.showInfo, help: "Track info") {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            flow.showInfo.toggle()
+                        }
+                    }
+                }
+                .transition(.opacity)
+            } else {
+                FlowPillButton { flow.start() }
+                    .transition(.opacity)
+            }
+        }
+    }
+}
+
+struct FlowInfoDrawer: View {
+    @ObservedObject var flow: FlowLoopController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.teal)
+                Text(flow.track?.title ?? "Starting FlowLoop…")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(2)
+            }
+            if let track = flow.track {
+                if let artist = track.artist {
+                    Text(artist)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    infoRow("Duration", track.duration)
+                    infoRow("Mood", track.moods)
+                    infoRow("Energy", track.energy)
+                    infoRow("Plays", track.playCount.map(String.init))
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.teal.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.teal.opacity(0.25), lineWidth: 0.85))
+    }
+
+    @ViewBuilder
+    private func infoRow(_ key: String, _ value: String?) -> some View {
+        if let value {
+            HStack {
+                Text(key).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Text(value).monospacedDigit().lineLimit(1)
+            }
+            .font(.system(size: 11))
+        }
+    }
+}
+
 // MARK: - App Delegate
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
@@ -894,11 +1253,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var popover: NSPopover!
     private let client = HerdrClient()
     private let store = HerdrStore()
+    private let flow = FlowLoopController()
     private let pollQueue = DispatchQueue(label: "com.francescobos.herdr-app-bar.poll", qos: .utility)
+
+    private struct BarRenderKey: Equatable {
+        let isOffline: Bool
+        let blocked: Int
+        let working: Int
+        let done: Int
+        let idle: Int
+        let isHighlighted: Bool
+    }
 
     private var timer: Timer?
     private var isFetching = false
     private var keyMonitor: Any?
+    private var lastBarRenderKey: BarRenderKey?
+
+    func applicationWillTerminate(_ notification: Notification) {
+        flow.stopForQuit()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -911,6 +1285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         let contentView = HerdrPopoverView(
             store: store,
+            flow: flow,
             onSelectTerminal: { [weak self] terminal in
                 self?.closePopover()
                 self?.client.focusAgent(terminal: terminal)
@@ -940,9 +1315,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         updateBarButton()
         refresh()
 
-        timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
             self?.refresh()
         }
+        timer?.tolerance = 1.0
         RunLoop.main.add(timer!, forMode: .common)
     }
 
@@ -956,6 +1332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func showPopover() {
         guard let button = statusItem.button else { return }
+        flow.isPopoverShown = true
         refresh()
         NSApplication.shared.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -965,12 +1342,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func closePopover() {
+        flow.isPopoverShown = false
         popover.performClose(nil)
         removeKeyMonitor()
         updateBarButton()
     }
 
     func popoverDidClose(_ notification: Notification) {
+        flow.isPopoverShown = false
         removeKeyMonitor()
         updateBarButton()
     }
@@ -1026,15 +1405,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
             DispatchQueue.main.async {
                 self.isFetching = false
-                self.store.isRefreshing = false
+                if self.store.isRefreshing {
+                    self.store.isRefreshing = false
+                }
                 switch result {
                 case .success(let items):
-                    self.store.agents = items
-                    self.store.isOffline = false
-                    self.store.lastError = nil
+                    if self.store.agents != items {
+                        self.store.agents = items
+                    }
+                    if self.store.isOffline {
+                        self.store.isOffline = false
+                    }
+                    if self.store.lastError != nil {
+                        self.store.lastError = nil
+                    }
                 case .failure(let error):
-                    self.store.isOffline = true
-                    self.store.lastError = error.localizedDescription
+                    let message = error.localizedDescription
+                    if !self.store.isOffline {
+                        self.store.isOffline = true
+                    }
+                    if self.store.lastError != message {
+                        self.store.lastError = message
+                    }
                 }
                 self.updateBarButton()
             }
@@ -1044,9 +1436,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func updateBarButton() {
         guard let button = statusItem.button else { return }
 
+        let blocked = store.count(for: .blocked)
+        let working = store.count(for: .working)
+        let done = store.count(for: .done)
+        let idle = store.count(for: .idle)
+        let isHighlighted = popover?.isShown ?? false
+
+        let key = BarRenderKey(
+            isOffline: store.isOffline,
+            blocked: blocked,
+            working: working,
+            done: done,
+            idle: idle,
+            isHighlighted: isHighlighted
+        )
+        guard key != lastBarRenderKey else { return }
+        lastBarRenderKey = key
+
         let image = MenuBarPillRenderer.render(
             store: store,
-            isHighlighted: popover?.isShown ?? false
+            isHighlighted: isHighlighted
         )
         button.title = ""
         button.image = image
@@ -1055,10 +1464,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if store.isOffline {
             button.toolTip = "Herdr is not reachable"
         } else {
-            let blocked = store.count(for: .blocked)
-            let done = store.count(for: .done)
-            let working = store.count(for: .working)
-            let idle = store.count(for: .idle)
             button.toolTip = "Herdr · \(store.totalAgentCount) agents (blocked: \(blocked), working: \(working), done: \(done), idle: \(idle))"
         }
     }
