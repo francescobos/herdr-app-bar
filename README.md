@@ -16,13 +16,15 @@ A lightweight, native macOS menu bar app for **[Herdr.app](https://herdr.dev)** 
   - Blue — `done` (finished, unread)
   - Gray — `idle` (shown only when no other state is active; `—` when Herdr is not running)
 - **Clean Cards popover:** lists active agents as native macOS cards sorted by priority (`blocked` → `done` → `working` → `idle`), with nested sub-agents inside their parent card. Clicking any agent or sub-agent runs `herdr-app do agent.focus` and brings `Herdr.app` to the front. Supports `⌘O` (Open Herdr), `⌘R` (Refresh), `⌘Q` (Quit), and `Esc`.
-- **Zero external dependencies:** single Swift/AppKit+SwiftUI file (`main.swift`), polls `herdr-app ls` every 2 seconds, no network calls, no Dock icon (`LSUIElement = true`).
+- **Optional [FlowLoop](https://github.com/francescobos/flowloop) music controls:** if `flowloop.py` is available in your shell `PATH` (or via `FLOWLOOP_BIN`), a `♪ Flow` button appears in the popover header to start background loop playback. While playing, it switches to a teal waveform indicator with **STOP** (clean `SIGINT` so listening stats are saved) and **INFO** (inline drawer showing title, artist, duration, mood, energy, and play count from `catalog.db`). If `flowloop.py` is not installed, the UI stays completely unchanged.
+- **Zero external dependencies:** single Swift/AppKit+SwiftUI file (`main.swift`), polls `herdr-app ls` every 6 seconds (and immediately on popover open), redraws only when state changes, no network calls, no Dock icon (`LSUIElement = true`).
 
 ## Requirements
 
 - macOS 14 (Sonoma) or later
 - `Herdr.app` with `herdr-app` CLI (auto-detected in `~/.local/bin/herdr-app`, `/opt/homebrew/bin/herdr-app`, or `/usr/local/bin/herdr-app`; override with `HERDR_APP_BIN`)
 - Xcode Command Line Tools (`swiftc`)
+- *(Optional)* **[FlowLoop](https://github.com/francescobos/flowloop)** (`flowloop.py` on `PATH`, or `FLOWLOOP_BIN`) for integrated background music playback
 
 ## Build & Install
 
